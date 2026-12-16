@@ -11,6 +11,39 @@ pub enum Theme {
     Light,
 }
 
+/// Colour theme. Each one exists in a dark and a light version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Colors {
+    Copper,
+    Ember,
+    Glacier,
+    Orchid,
+    Moss,
+    Graphite,
+}
+
+impl Colors {
+    pub const ALL: [Colors; 6] =
+        [Colors::Copper, Colors::Ember, Colors::Glacier, Colors::Orchid, Colors::Moss, Colors::Graphite];
+    pub fn label(self) -> &'static str {
+        match self {
+            Colors::Copper => "Copper",
+            Colors::Ember => "Ember",
+            Colors::Glacier => "Glacier",
+            Colors::Orchid => "Orchid",
+            Colors::Moss => "Moss",
+            Colors::Graphite => "Graphite",
+        }
+    }
+}
+
+/// A name this version does not know (after a downgrade, say) must not throw
+/// away the rest of the settings.
+fn known_colors<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Colors, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or(Colors::Copper))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PowerSettings {
@@ -42,6 +75,8 @@ pub struct Settings {
     pub service: bool,
     pub fahrenheit: bool,
     pub theme: Theme,
+    #[serde(deserialize_with = "known_colors")]
+    pub colors: Colors,
     pub animate: bool,
     pub omen_key: bool,
     pub check_updates: bool,
@@ -57,6 +92,7 @@ impl Default for Settings {
             service: true,
             fahrenheit: false,
             theme: Theme::System,
+            colors: Colors::Copper,
             animate: true,
             omen_key: true,
             check_updates: true,
@@ -88,5 +124,22 @@ impl Settings {
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(tmp, path)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn older_and_newer_files_load() {
+        let old: Settings = serde_json::from_str(r#"{"theme":"Dark","fahrenheit":true}"#).unwrap();
+        assert_eq!((old.theme, old.colors, old.fahrenheit), (Theme::Dark, Colors::Copper, true));
+        let new: Settings = serde_json::from_str(r#"{"colors":"Plasma","fahrenheit":true}"#).unwrap();
+        assert_eq!((new.colors, new.fahrenheit), (Colors::Copper, true));
+        for c in Colors::ALL {
+            let s = Settings { colors: c, ..Default::default() };
+            let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+            assert_eq!(back.colors, c);
+        }
     }
 }

@@ -121,9 +121,9 @@ impl PowerMode {
     pub fn label(self) -> &'static str {
         match self {
             PowerMode::Unchanged => "Don't change",
-            PowerMode::Efficiency => "Best power efficiency",
+            PowerMode::Efficiency => "Efficiency",
             PowerMode::Balanced => "Balanced",
-            PowerMode::Performance => "Best performance",
+            PowerMode::Performance => "Performance",
         }
     }
 }
@@ -393,6 +393,14 @@ fn task_xml(user: &str, exe: &Path) -> String {
   <Actions Context="Author"><Exec><Command>{exe}</Command><Arguments>--background</Arguments></Exec></Actions>
 </Task>"#
     )
+}
+
+/// False when "Animation effects" is off in Windows accessibility settings.
+pub fn system_animations() -> bool {
+    let mut on = windows::core::BOOL(1);
+    let _ =
+        unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&raw mut on).cast()), Default::default()) };
+    on.as_bool()
 }
 
 // ---- Dialogs --------------------------------------------------------------

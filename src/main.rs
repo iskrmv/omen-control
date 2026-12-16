@@ -1,6 +1,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod controls;
+#[cfg(windows)]
+mod glass;
+#[cfg(windows)]
+mod motion;
+#[cfg(windows)]
 mod platform;
 #[cfg(windows)]
 mod settings;
@@ -96,8 +102,8 @@ fn main() {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Omen Control")
-            .with_inner_size([860.0, 700.0])
-            .with_min_inner_size([720.0, 560.0])
+            .with_inner_size([900.0, 760.0])
+            .with_min_inner_size([780.0, 600.0])
             .with_visible(!background)
             .with_icon(egui::IconData {
                 rgba: include_bytes!("../assets/window-64.rgba").to_vec(),
@@ -122,7 +128,7 @@ fn main() {
                 }
             }
             tray::install(for_ui.clone(), thread);
-            Ok(Box::new(ui::App::new(&cc.egui_ctx, for_ui, updater, board, settings, demo)))
+            Ok(Box::new(ui::App::new(&cc.egui_ctx, cc.gl.as_deref(), for_ui, updater, board, settings, demo)))
         }),
     );
     handle.send(worker::Command::Quit);

@@ -214,6 +214,7 @@ impl Worker {
                 Ok(Command::Prefs(p)) => {
                     self.settings.fahrenheit = p.fahrenheit;
                     self.settings.theme = p.theme;
+                    self.settings.colors = p.colors;
                     self.settings.animate = p.animate;
                     self.settings.omen_key = p.omen_key;
                     self.settings.check_updates = p.check_updates;
