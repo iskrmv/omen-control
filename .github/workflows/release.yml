@@ -35,4 +35,15 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/*.exe --title "Omen Control $VERSION" --generate-notes
+        run: |
+          # A release made by hand on the website also creates the tag and starts
+          # this job. Keep its text, and keep its installer if it has one.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -q '^omen-control-setup.*\.exe$'; then
+              echo "The release already has an installer."
+            else
+              gh release upload "$GITHUB_REF_NAME" dist/*.exe
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*.exe --title "Omen Control $VERSION" --generate-notes
+          fi
