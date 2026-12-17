@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Omen Control
+GenericName=Fan control
+Comment=See and control the fans of HP OMEN and Victus laptops
+Exec=omen-control
+Icon=omen-control
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=fan;cooling;temperature;hp;omen;victus;
+StartupWMClass=omen-control

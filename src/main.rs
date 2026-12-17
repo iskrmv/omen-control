@@ -1,41 +1,33 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(windows)]
 mod controls;
-#[cfg(windows)]
 mod glass;
-#[cfg(windows)]
 mod motion;
-#[cfg(windows)]
+#[cfg_attr(windows, path = "windows/platform.rs")]
+#[cfg_attr(not(windows), path = "linux/platform.rs")]
 mod platform;
-#[cfg(windows)]
 mod settings;
-#[cfg(windows)]
 mod theme;
-#[cfg(windows)]
+#[cfg_attr(windows, path = "windows/tray.rs")]
+#[cfg_attr(not(windows), path = "linux/tray.rs")]
 mod tray;
-#[cfg(windows)]
 mod ui;
-#[cfg(windows)]
 mod updater;
 #[cfg(windows)]
+#[path = "windows/wmi.rs"]
 mod wmi;
-#[cfg(windows)]
 mod worker;
 
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("Omen Control runs on Windows. Only the fan policy tests build here: cargo test --lib");
-}
+use eframe::egui;
+use omen_core::board::BoardInfo;
 
-#[cfg(windows)]
 fn main() {
-    use eframe::egui;
-    use omen_core::board::BoardInfo;
-    use std::sync::{Arc, OnceLock};
-
     let has = |flag: &str| std::env::args().any(|a| a == flag);
-    // Used by the installer and uninstaller.
+    if has("--version") {
+        println!("omen-control {}", updater::VERSION);
+        return;
+    }
+    // Used by installers.
     if has("--quit") {
         std::process::exit(if platform::quit_other_instance() { 0 } else { 1 });
     }
@@ -62,32 +54,40 @@ fn main() {
         platform::board_info()
     };
 
-    let ctx: Arc<OnceLock<egui::Context>> = Arc::default();
-    let wake = ctx.clone();
-    let (handle, thread) = worker::spawn(demo, board.clone(), settings.clone(), move || {
-        if platform::window_visible() {
-            if let Some(ctx) = wake.get() {
-                ctx.request_repaint();
-            }
-        }
-    });
-
-    let wake = ctx.clone();
-    let updater = updater::Updater::new(move || {
-        if platform::window_visible() {
-            if let Some(ctx) = wake.get() {
-                ctx.request_repaint();
-            }
-        }
-    });
+    let (handle, thread) = worker::spawn(demo, board.clone(), settings.clone(), platform::repaint);
+    let updater = updater::Updater::new(platform::repaint);
     if !demo {
         let h = handle.clone();
         updater.check_daily(move || h.snapshot().check_updates);
     }
-
     let h = handle.clone();
     platform::on_suspend(move |sleeping| if sleeping { h.suspend() } else { h.send(worker::Command::Resume) });
 
+    run(App { demo, background, handle, updater, board, settings }, thread);
+}
+
+struct App {
+    demo: bool,
+    background: bool,
+    handle: worker::Handle,
+    updater: updater::Updater,
+    board: BoardInfo,
+    settings: settings::Settings,
+}
+
+fn window() -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title("Omen Control")
+        .with_app_id("omen-control")
+        .with_inner_size([900.0, 760.0])
+        .with_min_inner_size([780.0, 600.0])
+        .with_icon(egui::IconData { rgba: include_bytes!("../assets/window-64.rgba").to_vec(), width: 64, height: 64 })
+}
+
+/// One window for the whole life of the process, hidden while not needed.
+#[cfg(windows)]
+fn run(app: App, worker: std::thread::JoinHandle<()>) {
+    let App { demo, background, handle, updater, board, settings } = app;
     if !demo {
         let h = handle.clone();
         std::thread::spawn(move || {
@@ -98,21 +98,8 @@ fn main() {
             });
         });
     }
-
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Omen Control")
-            .with_inner_size([900.0, 760.0])
-            .with_min_inner_size([780.0, 600.0])
-            .with_visible(!background)
-            .with_icon(egui::IconData {
-                rgba: include_bytes!("../assets/window-64.rgba").to_vec(),
-                width: 64,
-                height: 64,
-            }),
-        centered: true,
-        ..Default::default()
-    };
+    let options =
+        eframe::NativeOptions { viewport: window().with_visible(!background), centered: true, ..Default::default() };
     if background {
         platform::show_window(false);
     }
@@ -121,13 +108,13 @@ fn main() {
         "Omen Control",
         options,
         Box::new(move |cc| {
-            let _ = ctx.set(cc.egui_ctx.clone());
+            platform::set_context(&cc.egui_ctx);
             if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(cc) {
                 if let raw_window_handle::RawWindowHandle::Win32(h) = h.as_raw() {
                     platform::set_window(h.hwnd.get());
                 }
             }
-            tray::install(for_ui.clone(), thread);
+            tray::install(for_ui.clone(), worker);
             Ok(Box::new(ui::App::new(&cc.egui_ctx, cc.gl.as_deref(), for_ui, updater, board, settings, demo)))
         }),
     );
@@ -136,4 +123,32 @@ fn main() {
         platform::error_box(&format!("The window could not be opened: {e}"));
     }
     tray::quit();
+}
+
+/// A new window every time, because Wayland has no hidden ones.
+#[cfg(not(windows))]
+fn run(app: App, worker: std::thread::JoinHandle<()>) {
+    tray::install(app.handle.clone(), worker);
+    let mut first = !app.background;
+    loop {
+        if !std::mem::take(&mut first) {
+            platform::wait_for_show();
+        }
+        let settings = app.handle.snapshot().settings.unwrap_or_else(|| app.settings.clone());
+        let (handle, updater, board, demo) = (app.handle.clone(), app.updater.clone(), app.board.clone(), app.demo);
+        let options = eframe::NativeOptions { viewport: window(), centered: true, ..Default::default() };
+        let result = eframe::run_native(
+            "Omen Control",
+            options,
+            Box::new(move |cc| {
+                platform::window_opened(&cc.egui_ctx);
+                Ok(Box::new(ui::App::new(&cc.egui_ctx, cc.gl.as_deref(), handle, updater, board, settings, demo)))
+            }),
+        );
+        platform::window_closed();
+        if let Err(e) = result {
+            platform::error_box(&format!("The window could not be opened: {e}"));
+            tray::quit();
+        }
+    }
 }

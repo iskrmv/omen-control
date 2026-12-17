@@ -36,17 +36,19 @@ fn version(text: &str) -> Option<[u32; 3]> {
 
 /// `Ok(None)` means the running version is current.
 /// `download_base` is the only place an installer may come from.
-pub fn find_update(json: &[u8], current: &str, download_base: &str) -> Result<Option<Update>, String> {
+pub fn find_update(
+    json: &[u8],
+    current: &str,
+    download_base: &str,
+    wanted: impl Fn(&str) -> bool,
+) -> Result<Option<Update>, String> {
     let release: Release = serde_json::from_slice(json).map_err(|_| "GitHub sent an unexpected answer")?;
     let latest = version(&release.tag_name).ok_or("the latest release has no valid version number")?;
     if latest <= version(current).ok_or("this build has no valid version number")? {
         return Ok(None);
     }
-    let asset = release
-        .assets
-        .iter()
-        .find(|a| a.name.starts_with("omen-control-setup") && a.name.ends_with(".exe"))
-        .ok_or("the latest release has no installer")?;
+    let asset =
+        release.assets.iter().find(|a| wanted(&a.name)).ok_or("the latest release has no file for this system")?;
     if !asset.browser_download_url.starts_with(download_base) || asset.browser_download_url.contains("..") {
         return Err("the installer link points to another site".into());
     }
@@ -74,6 +76,10 @@ mod tests {
     use super::*;
     const BASE: &str = "https://github.com/me/app/releases/download/";
 
+    fn exe(name: &str) -> bool {
+        name.ends_with(".exe")
+    }
+
     fn json(tag: &str, url: &str, digest: &str) -> Vec<u8> {
         format!(
             r#"{{"tag_name":"{tag}","assets":[{{"name":"source.zip","browser_download_url":"x","digest":null,"size":1}},
@@ -86,10 +92,10 @@ mod tests {
     fn newer_only() {
         let url = format!("{BASE}v0.10.0/omen-control-setup.exe");
         let digest = format!("\"sha256:{}\"", "AB".repeat(32));
-        let u = find_update(&json("v0.10.0", &url, &digest), "0.9.9", BASE).unwrap().unwrap();
+        let u = find_update(&json("v0.10.0", &url, &digest), "0.9.9", BASE, exe).unwrap().unwrap();
         assert_eq!((u.version.as_str(), u.sha256), ("0.10.0", "ab".repeat(32)));
-        assert_eq!(find_update(&json("v0.9.9", &url, &digest), "0.9.9", BASE), Ok(None));
-        assert_eq!(find_update(&json("v0.2.0", &url, &digest), "0.10.0", BASE), Ok(None));
+        assert_eq!(find_update(&json("v0.9.9", &url, &digest), "0.9.9", BASE, exe), Ok(None));
+        assert_eq!(find_update(&json("v0.2.0", &url, &digest), "0.10.0", BASE, exe), Ok(None));
     }
 
     #[test]
@@ -102,8 +108,8 @@ mod tests {
             ("v1.0.0", "https://example.com/omen-control-setup.exe", digest.as_str()),
             ("nightly", good.as_str(), digest.as_str()),
         ] {
-            assert!(find_update(&json(tag, url, digest), "0.1.0", BASE).is_err(), "{tag} {url} {digest}");
+            assert!(find_update(&json(tag, url, digest), "0.1.0", BASE, exe).is_err(), "{tag} {url} {digest}");
         }
-        assert!(find_update(b"<html>", "0.1.0", BASE).is_err());
+        assert!(find_update(b"<html>", "0.1.0", BASE, exe).is_err());
     }
 }

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.iskrmv.omen-control</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Omen Control</name>
+  <summary>Fan control for HP OMEN and Victus laptops</summary>
+  <developer id="io.github.iskrmv"><name>krmv</name></developer>
+  <description>
+    <p>See the speed of both fans and the CPU and GPU temperature, pick a fan profile, or draw your own fan curve. It uses the hp-wmi driver of the Linux kernel. What can be controlled depends on the kernel version and the laptop model.</p>
+  </description>
+  <launchable type="desktop-id">omen-control.desktop</launchable>
+  <url type="homepage">https://github.com/iskrmv/omen-control</url>
+  <url type="bugtracker">https://github.com/iskrmv/omen-control/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/iskrmv/omen-control/main/docs/screenshot.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

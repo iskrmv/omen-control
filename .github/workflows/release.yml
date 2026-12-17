@@ -1,4 +1,5 @@
-# Push a tag such as v0.2.1 and this builds the installer and publishes it.
+# Push a tag such as v0.2.1 and this builds the downloads for Windows and Linux and
+# publishes them.
 # Installed copies find it through GitHub Releases.
 name: Release
 on:
@@ -21,29 +22,50 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nsis
-          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-gnu
+          sudo apt-get install -y --no-install-recommends \
+            gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 nsis rpm gettext-base
+          rustup toolchain install stable --profile minimal \
+            --target x86_64-pc-windows-gnu --target x86_64-unknown-linux-gnu
           rustup default stable
+          pipx install cargo-zigbuild==0.25.0
+          pipx inject cargo-zigbuild ziglang==0.17.1
+          mkdir "$RUNNER_TEMP/tools" && cd "$RUNNER_TEMP/tools"
+          curl -fsSLO https://github.com/goreleaser/nfpm/releases/download/v2.43.0/nfpm_2.43.0_Linux_x86_64.tar.gz
+          curl -fsSLO https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSLO https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c - <<'SUMS'
+          a80d5f724ed70b192ffa8a2bde469c013cef559c8afa3441eb51dd9a918beb6b  nfpm_2.43.0_Linux_x86_64.tar.gz
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool-x86_64.AppImage
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64
+          SUMS
+          tar xzf nfpm_*.tar.gz nfpm
+          chmod +x appimagetool-x86_64.AppImage
       - run: cargo test --locked --lib
-      - run: cargo build --locked --release --target x86_64-pc-windows-gnu
-      - name: Installer
+      - name: Windows
         run: |
-          mkdir dist
+          mkdir -p dist
+          cargo build --locked --release --bin omen-control --target x86_64-pc-windows-gnu
           makensis -DVERSION=$VERSION \
             -DEXE="$PWD/target/x86_64-pc-windows-gnu/release/omen-control.exe" \
             -DOUT="$PWD/dist/omen-control-setup-$VERSION.exe" installer/omen-control.nsi
+      - name: Linux
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          tools=$RUNNER_TEMP/tools
+          NFPM=$tools/nfpm APPIMAGETOOL=$tools/appimagetool-x86_64.AppImage \
+            APPIMAGE_RUNTIME=$tools/runtime-x86_64 bash packaging/linux/build.sh "$VERSION"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           # A release made by hand on the website also creates the tag and starts
-          # this job. Keep its text, and keep its installer if it has one.
+          # this job. Keep its text and its files, and add what is missing.
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -q '^omen-control-setup.*\.exe$'; then
-              echo "The release already has an installer."
-            else
-              gh release upload "$GITHUB_REF_NAME" dist/*.exe
-            fi
+            have=$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')
+            for file in dist/*; do
+              grep -qxF "$(basename "$file")" <<< "$have" || gh release upload "$GITHUB_REF_NAME" "$file"
+            done
           else
-            gh release create "$GITHUB_REF_NAME" dist/*.exe --title "Omen Control $VERSION" --generate-notes
+            gh release create "$GITHUB_REF_NAME" dist/* --title "Omen Control $VERSION" --generate-notes
           fi

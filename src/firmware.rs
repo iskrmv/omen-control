@@ -18,12 +18,14 @@ pub enum FwError {
     /// The firmware answered with a non-zero return code.
     Firmware(u32),
     BadReply,
+    /// Another attempt in a different form would not help.
+    Final(String),
 }
 
 impl fmt::Display for FwError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            FwError::Transport(m) => write!(f, "{m}"),
+            FwError::Transport(m) | FwError::Final(m) => write!(f, "{m}"),
             FwError::Firmware(3) => write!(f, "the firmware does not support this command (code 3)"),
             FwError::Firmware(5) => write!(f, "the firmware rejected the request size (code 5)"),
             FwError::Firmware(c) => write!(f, "the firmware returned code {c}"),
@@ -35,6 +37,33 @@ impl fmt::Display for FwError {
 /// One BIOS call. `out_len` is 0, 4 or 128.
 pub trait Firmware {
     fn query(&mut self, kind: u32, input: &[u8], out_len: usize) -> Result<Vec<u8>, FwError>;
+    fn features(&self) -> Features {
+        Features::default()
+    }
+    /// The speed limits became known more exactly since the table was read.
+    fn limits_changed(&mut self) -> bool {
+        false
+    }
+}
+
+/// What the interface can do. The HP firmware can do everything; the Linux
+/// driver passes on only a part, depending on kernel and board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Features {
+    /// Any speed, not just automatic and full.
+    pub manual: bool,
+    /// Different speeds for the two fans.
+    pub separate: bool,
+    /// One fan can stay automatic while the other is set by hand.
+    pub single_auto: bool,
+    /// Manual mode ends by itself when nobody renews it.
+    pub timeout: bool,
+}
+
+impl Default for Features {
+    fn default() -> Self {
+        Self { manual: true, separate: true, single_auto: true, timeout: true }
+    }
 }
 
 pub fn fan_table(fw: &mut dyn Firmware) -> Result<Limits, FwError> {
@@ -69,6 +98,7 @@ pub fn set_fans(fw: &mut dyn Firmware, units: [u8; 2]) -> Result<(), FwError> {
 fn write(fw: &mut dyn Firmware, kind: u32, bytes: [u8; 2]) -> Result<(), FwError> {
     let first = match fw.query(kind, &[bytes[0], bytes[1], 0, 0], 0) {
         Ok(_) => return Ok(()),
+        Err(e @ FwError::Final(_)) => return Err(e),
         Err(e) => e,
     };
     let mut padded = [0u8; 16];

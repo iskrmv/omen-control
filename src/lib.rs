@@ -3,6 +3,7 @@
 pub mod board;
 pub mod controller;
 pub mod firmware;
+pub mod hwmon;
 pub mod policy;
 pub mod release;
 pub mod sensors;

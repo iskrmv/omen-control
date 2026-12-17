@@ -1,0 +1,74 @@
+# deb, rpm and Arch package. Run through build.sh, which fills build/linux.
+name: omen-control
+arch: amd64
+platform: linux
+version: ${VERSION}
+release: 1
+section: utils
+priority: optional
+maintainer: krmv <iskrmv@users.noreply.github.com>
+description: |
+  Fan control for HP OMEN and Victus laptops.
+  Uses the hp-wmi driver of the Linux kernel.
+vendor: krmv
+homepage: https://github.com/iskrmv/omen-control
+license: MIT
+contents:
+  # One by one, so that the package does not claim shared folders.
+  - { dst: /usr/lib/omen-control, type: dir }
+  - { dst: /usr/share/licenses/omen-control, type: dir }
+  - { src: build/linux/root/usr/bin/omen-control, dst: /usr/bin/omen-control }
+  - src: build/linux/root/usr/lib/omen-control/omen-control-helper
+    dst: /usr/lib/omen-control/omen-control-helper
+  - { src: "build/linux/kind/${KIND}", dst: /usr/lib/omen-control/package }
+  - { src: build/linux/root/usr/share/applications/, dst: /usr/share/applications/ }
+  - { src: build/linux/root/usr/share/metainfo/, dst: /usr/share/metainfo/ }
+  - { src: build/linux/root/usr/share/polkit-1/actions/, dst: /usr/share/polkit-1/actions/ }
+  - { src: build/linux/root/usr/share/icons/hicolor/256x256/apps/, dst: /usr/share/icons/hicolor/256x256/apps/ }
+  - { src: LICENSE, dst: /usr/share/licenses/omen-control/LICENSE }
+  - { src: LICENSE, dst: /usr/share/doc/omen-control/copyright, packager: deb }
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.28)
+      - pkexec | policykit-1
+      - libegl1
+      - libgl1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libwayland-egl1
+      - libx11-6
+      - libx11-xcb1
+      - libxcursor1
+      - libxi6
+    recommends:
+      - power-profiles-daemon
+  rpm:
+    depends:
+      - polkit
+      - libglvnd-egl
+      - libglvnd-glx
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libwayland-client
+      - libwayland-egl
+      - libX11
+      - libX11-xcb
+      - libXcursor
+      - libXi
+  archlinux:
+    depends:
+      - glibc
+      - polkit
+      - libglvnd
+      - libxkbcommon
+      - libxkbcommon-x11
+      - wayland
+      - libx11
+      - libxcursor
+      - libxi
+rpm:
+  group: Applications/System
+archlinux:
+  packager: krmv <iskrmv@users.noreply.github.com>

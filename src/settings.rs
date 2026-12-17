@@ -1,5 +1,4 @@
-//! Preferences, stored as JSON in %APPDATA%\OmenControl.
-use crate::platform::PowerMode;
+//! Preferences, stored as JSON in %APPDATA%\OmenControl or ~/.config/omen-control.
 use omen_core::policy::{FanSettings, Profile};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -9,6 +8,27 @@ pub enum Theme {
     System,
     Dark,
     Light,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PowerMode {
+    Unchanged,
+    Efficiency,
+    Balanced,
+    Performance,
+}
+
+impl PowerMode {
+    pub const ALL: [PowerMode; 4] =
+        [PowerMode::Unchanged, PowerMode::Efficiency, PowerMode::Balanced, PowerMode::Performance];
+    pub fn label(self) -> &'static str {
+        match self {
+            PowerMode::Unchanged => "Don't change",
+            PowerMode::Efficiency => "Efficiency",
+            PowerMode::Balanced => "Balanced",
+            PowerMode::Performance => "Performance",
+        }
+    }
 }
 
 /// Colour theme. Each one exists in a dark and a light version.
@@ -101,8 +121,14 @@ impl Default for Settings {
     }
 }
 
+#[cfg(windows)]
 fn path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("APPDATA")?).join("OmenControl").join("settings.json"))
+}
+
+#[cfg(not(windows))]
+fn path() -> Option<PathBuf> {
+    Some(crate::platform::config_dir()?.join("settings.json"))
 }
 
 impl Settings {

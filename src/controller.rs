@@ -1,6 +1,6 @@
 //! Owns the fans. Every write to the firmware goes through this state machine.
 use crate::board::{BoardInfo, Support};
-use crate::firmware::{self as fw, Firmware};
+use crate::firmware::{self as fw, Features, Firmware};
 use crate::policy::{FanSettings, Limits, Profile};
 use crate::sensors::{hottest, Reading, Tracker};
 
@@ -13,9 +13,11 @@ const SETTLE_SECS: f64 = 20.0;
 /// Readings gathered outside the firmware interface.
 #[derive(Clone, Debug, Default)]
 pub struct Inputs {
-    /// ACPI thermal zones: (name, °C).
-    pub zones: Vec<(String, f32)>,
+    /// CPU sensors: (name, °C, known to be good).
+    pub zones: Vec<(String, f32, bool)>,
     pub gpu_temp: Option<f32>,
+    /// The graphics chip is powered down, so it cannot be hot.
+    pub gpu_asleep: bool,
 }
 
 /// What the UI sees after each poll.
@@ -32,6 +34,8 @@ pub struct Status {
     /// False while the CPU sensor has not proven that it reacts.
     pub cpu_trusted: bool,
     pub gpu_temp: Option<f32>,
+    pub gpu_asleep: bool,
+    pub features: Features,
     pub active: Option<FanSettings>,
     pub boost: bool,
     pub message: String,
@@ -47,6 +51,7 @@ pub struct Controller<F: Firmware> {
     tracker: Tracker,
     readings: Vec<Reading>,
     gpu_temp: Option<f32>,
+    gpu_asleep: bool,
     /// The accepted profile. Kept while paused so it resumes afterwards.
     active: Option<FanSettings>,
     /// True from the first write until the firmware confirmed automatic mode.
@@ -73,6 +78,7 @@ impl<F: Firmware> Controller<F> {
             tracker: Tracker::default(),
             readings: vec![],
             gpu_temp: None,
+            gpu_asleep: false,
             active: None,
             manual: false,
             releasing: false,
@@ -112,6 +118,7 @@ impl<F: Firmware> Controller<F> {
     fn curve_temp(&self) -> Option<f32> {
         match (hottest(&self.readings), self.gpu_temp) {
             (Some((cpu, true)), Some(gpu)) => Some(cpu.max(gpu)),
+            (Some((cpu, true)), None) if self.gpu_asleep => Some(cpu),
             _ => None,
         }
     }
@@ -126,7 +133,7 @@ impl<F: Firmware> Controller<F> {
         }
         // Readings do not depend on the table, so they are shown either way.
         self.sample(inputs);
-        if self.limits.is_none() {
+        if self.limits.is_none() || self.fw.limits_changed() {
             match fw::fan_table(&mut self.fw) {
                 Ok(l) => self.limits = Some(l),
                 Err(e) => return self.fail(format!("Readings only, fan control is not available: {e}.")),
@@ -158,6 +165,7 @@ impl<F: Firmware> Controller<F> {
             }
         };
         self.gpu_temp = inputs.gpu_temp;
+        self.gpu_asleep = inputs.gpu_asleep;
         self.readings.clear();
         let (kind, label, input) = match self.support {
             // On 8C78 this byte is known to be the CPU temperature.
@@ -170,8 +178,8 @@ impl<F: Firmware> Controller<F> {
             let value = data.first().copied().unwrap_or(0) as f32;
             self.readings.extend(self.tracker.update(label, value, known_good));
         }
-        for (name, celsius) in &inputs.zones {
-            self.readings.extend(self.tracker.update(name, *celsius, false));
+        for (name, celsius, good) in &inputs.zones {
+            self.readings.extend(self.tracker.update(name, *celsius, *good));
         }
     }
 
@@ -202,6 +210,12 @@ impl<F: Firmware> Controller<F> {
         if !self.can_write() && !self.manual {
             return;
         }
+        let features = self.fw.features();
+        if !features.manual && active.profile != Profile::Performance {
+            // A saved profile from another kernel or another system.
+            self.active = None;
+            return self.fail(ONLY_MAX);
+        }
         let hot = hottest(&self.readings).map(|h| h.0).into_iter().chain(self.gpu_temp).reduce(f32::max);
         match hot {
             Some(t) if t >= BOOST_ON && !self.boost => {
@@ -224,6 +238,11 @@ impl<F: Firmware> Controller<F> {
             }
             return;
         };
+        let (cpu, gpu) = match (features.separate, features.single_auto) {
+            (false, _) => (cpu.max(gpu).max(1), cpu.max(gpu).max(1)),
+            (_, false) => (cpu.max(1), gpu.max(1)),
+            _ => (cpu, gpu),
+        };
         let limits = self.limits.expect("drive() runs only after discovery");
         let units = [limits.target(0, cpu), limits.target(1, gpu)];
         if self.manual && units == self.sent {
@@ -240,10 +259,12 @@ impl<F: Firmware> Controller<F> {
 
     fn check_response(&mut self, now: f64) {
         let Some(rpm) = self.rpm else { return };
-        if now - self.sent_at < SETTLE_SECS || self.boost {
+        if now - self.sent_at < SETTLE_SECS || self.boost || !self.fw.features().manual {
             return;
         }
-        let off = (0..2).any(|i| self.sent[i] > 0 && rpm[i].abs_diff(self.sent[i]) > 10);
+        // With one channel for both, the second fan keeps its own distance.
+        let fans = if self.fw.features().separate { 2 } else { 1 };
+        let off = (0..fans).any(|i| self.sent[i] > 0 && rpm[i].abs_diff(self.sent[i]) > 10);
         if off {
             self.fail("The firmware accepted the request, but the measured speed is not following it.");
         } else if self.error {
@@ -285,9 +306,12 @@ impl<F: Firmware> Controller<F> {
             }
             Err(e) => {
                 self.releasing = true;
-                self.fail(format!(
-                    "Returning to Auto failed: {e}. Retrying; the firmware also takes over by itself within two minutes."
-                ));
+                let hint = if self.fw.features().timeout {
+                    "Retrying; the firmware also takes over by itself within two minutes."
+                } else {
+                    "Retrying."
+                };
+                self.fail(format!("Returning to Auto failed: {e}. {hint}"));
                 false
             }
         }
@@ -368,6 +392,8 @@ impl<F: Firmware> Controller<F> {
             cpu_temp: cpu.map(|c| c.0),
             cpu_trusted: cpu.is_some_and(|c| c.1),
             gpu_temp: self.gpu_temp,
+            gpu_asleep: self.gpu_asleep,
+            features: self.fw.features(),
             active: self.active.clone(),
             boost: self.boost,
             message: self.message.clone(),
@@ -375,6 +401,9 @@ impl<F: Firmware> Controller<F> {
         }
     }
 }
+
+const ONLY_MAX: &str =
+    "On this laptop the Linux driver offers only Auto and Performance. Newer kernels support more models.";
 
 /// Shared by the controller and the UI, so the button and the rule agree.
 pub fn blocked(s: &Status, settings: &FanSettings) -> Option<&'static str> {
@@ -387,8 +416,11 @@ pub fn blocked(s: &Status, settings: &FanSettings) -> Option<&'static str> {
     if !settings.valid() {
         return Some("These settings are not valid.");
     }
+    if !s.features.manual && !matches!(settings.profile, Profile::Auto | Profile::Performance) {
+        return Some(ONLY_MAX);
+    }
     if settings.profile == Profile::Curve {
-        if s.cpu_temp.is_none() || s.gpu_temp.is_none() {
+        if s.cpu_temp.is_none() || (s.gpu_temp.is_none() && !s.gpu_asleep) {
             return Some("The curve needs both a CPU and a GPU temperature.");
         }
         if !s.cpu_trusted {

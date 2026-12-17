@@ -8,7 +8,7 @@ use eframe::egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2
 use eframe::egui_glow::{CallbackFn, ShaderVersion};
 use eframe::glow::{self, HasContext};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, RwLock};
 
 struct Program {
     program: glow::Program,
@@ -16,7 +16,7 @@ struct Program {
     uniforms: glow::UniformLocation,
 }
 
-static PROGRAM: OnceLock<Option<Program>> = OnceLock::new();
+static PROGRAM: RwLock<Option<Program>> = RwLock::new(None);
 /// Direction of the light, as two f32 bit patterns.
 static LIGHT: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
@@ -150,9 +150,10 @@ void main() {
 }
 "#;
 
-/// Compile the shader. Call once, with the window's OpenGL context.
+/// Compile the shader. Call for every new window, with its OpenGL context.
 pub fn install(gl: &glow::Context) {
-    PROGRAM.get_or_init(|| unsafe { compile(gl) });
+    let program = unsafe { compile(gl) };
+    *PROGRAM.write().unwrap_or_else(|e| e.into_inner()) = program;
 }
 
 unsafe fn compile(gl: &glow::Context) -> Option<Program> {
@@ -216,7 +217,8 @@ fn rgb(c: Color32, a: f32) -> [f32; 4] {
 
 fn callback(rect: Rect, mut u: [[f32; 4]; 9]) -> Shape {
     let draw = move |info: eframe::egui::PaintCallbackInfo, painter: &eframe::egui_glow::Painter| {
-        let Some(Some(p)) = PROGRAM.get() else { return };
+        let program = PROGRAM.read().unwrap_or_else(|e| e.into_inner());
+        let Some(p) = program.as_ref() else { return };
         u[0][1] = 1.0 / info.pixels_per_point;
         u[6] = [
             f32::from_bits(LIGHT[0].load(Ordering::Relaxed)),
@@ -245,7 +247,7 @@ where
 }
 
 fn available() -> bool {
-    matches!(PROGRAM.get(), Some(Some(_)))
+    PROGRAM.read().is_ok_and(|p| p.is_some())
 }
 
 /// The shape for a slab, for callers that learn the size after the content.

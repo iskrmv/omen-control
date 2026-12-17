@@ -1,8 +1,8 @@
 use crate::controls::{button, handle, primary, segments, slider, swatch, switch};
 use crate::glass::{self, Tube};
 use crate::motion::{self, spring, spring_from, FADE, GAUGE, TOUCH, TRAIL};
-use crate::platform::{self, PowerMode};
-use crate::settings::{Colors, PowerSettings, Settings, Theme};
+use crate::platform;
+use crate::settings::{Colors, PowerMode, PowerSettings, Settings, Theme};
 use crate::theme::{self, mix, number, title, Palette};
 use crate::updater::{State as UpdateState, Updater};
 use crate::worker::{Command, Handle, Snapshot, HISTORY_SECS};
@@ -10,7 +10,7 @@ use eframe::egui::{
     self, pos2, vec2, Align2, Color32, FontId, Id, Mesh, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui,
 };
 use omen_core::board::{BoardInfo, Support};
-use omen_core::controller::blocked;
+use omen_core::controller::{blocked, Status};
 use omen_core::policy::{FanSettings, Profile};
 use std::f32::consts::{PI, TAU};
 use std::time::Duration;
@@ -22,6 +22,7 @@ const SLOW_MOTION: f32 = 240.0;
 
 /// The chart runs this far behind, so a new reading slides in from the edge
 /// instead of popping up.
+const LINUX: bool = cfg!(target_os = "linux");
 const CHART_DELAY: f64 = 3.4;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -65,6 +66,12 @@ impl App {
             glass::install(gl);
         }
         theme::set(ctx, prefs.theme);
+        #[cfg(target_os = "linux")]
+        if let Some(dark) = platform::prefers_dark() {
+            // winit does not know this on Linux.
+            let theme = if dark { egui::Theme::Dark } else { egui::Theme::Light };
+            ctx.options_mut(|o| o.fallback_theme = theme);
+        }
         Self {
             handle,
             updater,
@@ -92,6 +99,14 @@ impl App {
         }
     }
 
+    fn update_label(&self) -> &'static str {
+        if self.updater.installs_itself() {
+            "Update now"
+        } else {
+            "Open download page"
+        }
+    }
+
     fn send_prefs(&self) {
         self.handle.send(Command::Prefs(self.prefs.clone()));
     }
@@ -99,11 +114,13 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        #[cfg(windows)]
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             platform::show_window(false);
             return;
         }
+        #[cfg(windows)]
         if platform::window_hidden() {
             // eframe reveals its window after the first frame, also when the
             // app was started with --background. `settle_window` hides it again.
@@ -225,9 +242,11 @@ impl App {
         if let UpdateState::Available(u) = self.updater.state() {
             ui.horizontal(|ui| {
                 note(ui, &format!("Version {} is available.", u.version));
-                if button(ui, "Update now", p).clicked() {
+                if button(ui, self.update_label(), p).clicked() {
                     self.updater.install(u);
-                    self.open(ui.ctx(), Page::Settings);
+                    if self.updater.installs_itself() {
+                        self.open(ui.ctx(), Page::Settings);
+                    }
                 }
             });
         }
@@ -369,7 +388,7 @@ impl App {
             ui.multiply_opacity(arrive.clamp(0.0, 1.0));
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                ui.label(RichText::new(self.draft.profile.explanation()).color(p.muted));
+                ui.label(RichText::new(explanation(self.draft.profile, &s.status)).color(p.muted));
             });
             match self.draft.profile {
                 Profile::Manual => self.sliders(ui, s, p),
@@ -445,6 +464,7 @@ impl App {
             paint.text(big.right_bottom() + vec2(6.0, -7.0), Align2::LEFT_BOTTOM, "RPM", number(14.0), p.muted);
         }
         let mode = match target {
+            Some(_) if !s.status.features.manual => "Full speed requested".into(),
             Some(t) => format!("Target {t} RPM"),
             None if rpm.is_some() => "Set by firmware".into(),
             None => String::new(),
@@ -454,7 +474,11 @@ impl App {
         let temp = [s.status.cpu_temp, s.status.gpu_temp][fan];
         text(95.0, ["CPU temperature", "GPU temperature"][fan], FontId::proportional(14.0), p.muted);
         let smooth = temp.map(|t| spring(&ctx, Id::new(("temp", fan)), t, GAUGE));
-        text(116.0, &self.degrees(smooth), number(24.0), p.ink);
+        let value = match smooth {
+            None if fan == 1 && s.status.gpu_asleep => "Asleep".into(),
+            t => self.degrees(t),
+        };
+        text(116.0, &value, number(24.0), p.ink);
 
         let chart = Rect::from_min_max(pos2(x, r.top() + 156.0), pos2(right, r.bottom() - 2.0));
         paint.line_segment([chart.left_bottom(), chart.right_bottom()], Stroke::new(1.0_f32, p.line));
@@ -508,9 +532,11 @@ impl App {
                 let width = (ui.available_width() - 170.0).max(120.0);
                 slider(ui, value, width, [p.cpu, p.gpu][fan], FANS[fan], p);
                 ui.add_space(4.0);
-                let speed = s.status.limits.map(|l| l.target(fan, *value) as u32 * 100);
+                let split = s.status.features.single_auto;
+                let percent = if split { *value } else { (*value).max(1) };
+                let speed = s.status.limits.map(|l| l.target(fan, percent) as u32 * 100);
                 let text = match (*value, speed) {
-                    (0, _) => "Firmware Auto".to_string(),
+                    (0, _) => if split { "Firmware Auto" } else { "Minimum" }.to_string(),
                     (v, Some(rpm)) => format!("{v}%   {rpm} RPM"),
                     (v, None) => format!("{v}%"),
                 };
@@ -603,7 +629,8 @@ impl App {
             let label = self.degrees(Some(c.temp as f32));
             ui.painter().text(pos2(pos.x, plot.bottom() + 8.0), Align2::CENTER_TOP, label, number(13.0), p.muted);
         }
-        if let (Some(c), Some(g)) = (s.status.cpu_temp, s.status.gpu_temp) {
+        let gpu = s.status.gpu_temp.or(s.status.gpu_asleep.then_some(0.0));
+        if let (Some(c), Some(g)) = (s.status.cpu_temp, gpu) {
             // Where the laptop sits on the curve right now.
             let (t, color) = if c >= g { (c, p.cpu) } else { (g, p.gpu) };
             let t = spring(&ctx, Id::new("curve-now"), t, GAUGE);
@@ -617,6 +644,20 @@ impl App {
                 color,
             );
         }
+    }
+}
+
+/// Same as the profile's own text, unless this system can do less.
+fn explanation(profile: Profile, s: &Status) -> &'static str {
+    match profile {
+        Profile::Eco if !s.features.separate => "Requests 30% on both fans. The laptop's minimum still applies.",
+        Profile::Manual if !s.features.separate => {
+            "This kernel sets both fans together, so the higher of the two values counts."
+        }
+        Profile::Manual if !s.features.single_auto => {
+            "Set each fan yourself. 0% is the lowest speed the laptop allows."
+        }
+        p => p.explanation(),
     }
 }
 
@@ -760,13 +801,15 @@ impl App {
             });
             ui.label(RichText::new("Manual and Curve use the values you last applied.").color(p.muted));
         });
-        section(ui, p, "Windows power mode", |ui| {
+        section(ui, p, if LINUX { "System power mode" } else { "Windows power mode" }, |ui| {
             choice(ui, p, "Plugged in", "acm", &mut self.power.ac_mode, &PowerMode::ALL, PowerMode::label);
             choice(ui, p, "On battery", "batm", &mut self.power.battery_mode, &PowerMode::ALL, PowerMode::label);
             ui.label(
-                RichText::new(
-                    "The same setting as System > Power in Windows. It changes how hard the CPU works, not the fans.",
-                )
+                RichText::new(if LINUX {
+                    "Set through power-profiles-daemon. It changes how hard the CPU works, not the fans."
+                } else {
+                    "The same setting as System > Power in Windows. It changes how hard the CPU works, not the fans."
+                })
                 .color(p.muted),
             );
             if !s.power_message.is_empty() {
@@ -801,6 +844,7 @@ impl App {
                 &mut self.prefs.theme,
                 &[Theme::System, Theme::Dark, Theme::Light],
                 |t| match t {
+                    Theme::System if LINUX => "Follow system",
                     Theme::System => "Follow Windows",
                     Theme::Dark => "Dark",
                     Theme::Light => "Light",
@@ -821,12 +865,25 @@ impl App {
                 }
                 self.autostart = Some(platform::autostart_enabled());
             }
-            ui.label(RichText::new("Copies the app to Program Files and starts it in the notification area, without an administrator prompt.").color(p.muted));
-            switch(ui, &mut self.prefs.omen_key, "Open this window with the OMEN key", p);
+            ui.label(RichText::new(if LINUX {
+                "Adds an autostart entry. Hyprland, Sway and i3 ignore it: start omen-control --background from their config."
+            } else {
+                "Copies the app to Program Files and starts it in the notification area, without an administrator prompt."
+            }).color(p.muted));
+            if !LINUX {
+                switch(ui, &mut self.prefs.omen_key, "Open this window with the OMEN key", p);
+            }
             ui.label(
-                RichText::new("Closing the window keeps the app in the notification area. Quit from its icon there.")
+                RichText::new(if LINUX {
+                    "Closing the window keeps the app running. Start it again, or click its tray icon, to open the window."
+                } else {
+                    "Closing the window keeps the app in the notification area. Quit from its icon there."
+                })
                     .color(p.muted),
             );
+            if LINUX && button(ui, "Quit and return fans to Auto", p).clicked() {
+                std::thread::spawn(crate::tray::quit);
+            }
         });
         section(ui, p, "Display", |ui| {
             choice(ui, p, "Temperature", "unit", &mut self.prefs.fahrenheit, &[false, true], |f| {
@@ -845,7 +902,7 @@ impl App {
                 let busy =
                     matches!(state, UpdateState::Checking | UpdateState::Downloading(_) | UpdateState::Installing);
                 if let UpdateState::Available(u) = &state {
-                    if button(ui, "Update now", p).clicked() {
+                    if button(ui, self.update_label(), p).clicked() {
                         self.updater.install(u.clone());
                     }
                 } else if ui.add_enabled_ui(!busy && !self.demo, |ui| button(ui, "Check now", p)).inner.clicked() {
@@ -868,6 +925,11 @@ impl App {
         });
         section(ui, p, "This laptop", |ui| {
             let support = match self.board.support() {
+                board if LINUX && board != Support::NotHp => match (s.status.ready, s.status.features.manual) {
+                    (false, _) => "The kernel offers no fan control for it",
+                    (_, false) => "The kernel offers Auto and Performance",
+                    (_, true) => "Full fan control through the kernel",
+                },
                 Support::Reference => "Same board the original project was tested on",
                 Support::Known => "Uses fan commands known from the Linux driver",
                 Support::Unverified if s.status.can_write => "Not on the supported list, unlocked by you",
@@ -883,11 +945,10 @@ impl App {
             });
             ui.horizontal(|ui| {
                 if button(ui, "Save diagnostics…", p).clicked() {
-                    if let Some(path) = platform::save_dialog("omen-control-diagnostics.txt") {
-                        self.notice = match std::fs::write(path, self.diagnostics(s)) {
-                            Ok(()) => "Diagnostics saved.".into(),
-                            Err(e) => format!("Diagnostics were not saved: {e}"),
-                        };
+                    match platform::save_diagnostics(&self.diagnostics(s)) {
+                        Ok(Some(path)) => self.notice = format!("Diagnostics saved to {path}"),
+                        Ok(None) => {}
+                        Err(e) => self.notice = format!("Diagnostics were not saved: {e}"),
                     }
                 }
                 if self.board.support() == Support::Unverified
@@ -934,6 +995,7 @@ impl App {
             s.conflict,
             st.message,
         );
+        out += &platform::system_details();
         out += "\nRaw firmware replies:\n";
         for (kind, reply) in &s.raw {
             out += &format!("0x{kind:02X}: {reply}\n");

@@ -1,11 +1,10 @@
 //! Background thread that owns the fan controller. The UI only sends commands
 //! and reads snapshots, so a slow firmware call never freezes the window.
-use crate::platform::{self, Nvidia};
+use crate::platform::{self, CpuSensors, Gpu};
 use crate::settings::{PowerSettings, Settings};
-use crate::wmi::{self, HpBios, Wmi};
 use omen_core::board::BoardInfo;
 use omen_core::controller::{Controller, Inputs, Status};
-use omen_core::firmware::{Firmware, FwError, Simulator};
+use omen_core::firmware::{Features, Firmware, FwError, Simulator};
 use omen_core::policy::{FanSettings, Profile};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -45,6 +44,8 @@ pub struct Snapshot {
     pub omen_key: bool,
     pub check_updates: bool,
     pub service: bool,
+    /// For a window that is opened later.
+    pub settings: Option<Settings>,
     /// Increases whenever a profile was accepted.
     pub accepted: u32,
 }
@@ -86,11 +87,17 @@ impl Firmware for Recorder {
         self.raw.insert(kind, text);
         result
     }
+    fn features(&self) -> Features {
+        self.inner.features()
+    }
+    fn limits_changed(&mut self) -> bool {
+        self.inner.limits_changed()
+    }
 }
 
 /// Real firmware, the demo simulator, or a stand-in that explains the failure.
 enum Backend {
-    Hp(HpBios),
+    Hp(Box<dyn Firmware>),
     Demo(Simulator),
     Missing(String),
 }
@@ -100,7 +107,19 @@ impl Firmware for Backend {
         match self {
             Backend::Hp(b) => b.query(kind, input, out_len),
             Backend::Demo(s) => s.query(kind, input, out_len),
-            Backend::Missing(why) => Err(FwError::Transport(why.clone())),
+            Backend::Missing(why) => Err(FwError::Final(why.clone())),
+        }
+    }
+    fn features(&self) -> Features {
+        match self {
+            Backend::Hp(b) => b.features(),
+            _ => Features::default(),
+        }
+    }
+    fn limits_changed(&mut self) -> bool {
+        match self {
+            Backend::Hp(b) => b.limits_changed(),
+            _ => false,
         }
     }
 }
@@ -112,8 +131,8 @@ struct Worker {
     state: Arc<Mutex<Snapshot>>,
     snap: Snapshot,
     started: Instant,
-    thermal: Option<Wmi>,
-    gpu: Result<Nvidia, String>,
+    cpu: Option<CpuSensors>,
+    gpu: Option<Gpu>,
     last_ac: Option<bool>,
     ticks: u32,
     demo: bool,
@@ -130,15 +149,17 @@ pub fn spawn(
     let state = Arc::new(Mutex::new(Snapshot { service: settings.service, ..Default::default() }));
     let handle = Handle { tx, state: state.clone() };
     let thread = std::thread::spawn(move || {
-        let (backend, gpu, thermal) = if demo {
-            (Backend::Demo(Simulator::default()), Err(String::new()), None)
+        let (backend, gpu, cpu) = if demo {
+            (Backend::Demo(Simulator::default()), None, None)
         } else {
-            wmi::init_thread();
-            let backend = HpBios::open().map_or_else(Backend::Missing, Backend::Hp);
-            (backend, Nvidia::open(), Wmi::connect("root\\wmi").ok())
+            platform::init_worker_thread();
+            let backend = platform::open_firmware().map_or_else(Backend::Missing, Backend::Hp);
+            (backend, Some(Gpu::open()), Some(CpuSensors::open()))
         };
         let mut controller = Controller::new(Recorder { inner: backend, raw: BTreeMap::new() }, &board);
         controller.allow_unverified = !board.board.is_empty() && settings.unlocked_board == board.board;
+        // The Linux driver has its own list of boards and offers nothing else.
+        controller.allow_unverified |= cfg!(target_os = "linux");
         if settings.fans.profile != Profile::Auto {
             controller.restore(settings.fans.clone());
         }
@@ -153,7 +174,7 @@ pub fn spawn(
             state,
             snap,
             started: Instant::now(),
-            thermal,
+            cpu,
             gpu,
             last_ac: None,
             ticks: 0,
@@ -263,16 +284,19 @@ impl Worker {
             sim.advance();
             inputs.gpu_temp = Some((sim.temp - 8.0).round());
         }
-        if let Some(w) = &self.thermal {
-            inputs.zones = w.thermal_zones();
+        if let Some(c) = &self.cpu {
+            inputs.zones = c.read();
         }
         // Reading NVML keeps the discrete GPU awake. Skip it when nobody is
         // looking and the firmware is in charge anyway.
         let controlling = self.settings.fans.profile != Profile::Auto || self.controller.status().target_rpm.is_some();
-        if controlling || platform::window_visible() {
-            if let Ok(gpu) = &self.gpu {
+        if let Some(gpu) = &mut self.gpu {
+            if controlling || platform::window_visible() {
                 inputs.gpu_temp = gpu.temperature();
+            } else {
+                gpu.rest();
             }
+            inputs.gpu_asleep = gpu.asleep();
         }
         if !self.demo && self.ticks % 10 == 1 {
             self.snap.conflict = platform::conflicting_app();
@@ -325,10 +349,10 @@ impl Worker {
         self.snap.omen_key = self.settings.omen_key;
         self.snap.check_updates = self.settings.check_updates;
         match &self.gpu {
-            Ok(g) => self.snap.gpu_name = g.name.clone(),
-            Err(_) if self.demo => self.snap.gpu_name = "Simulated GPU".into(),
-            Err(e) => self.snap.gpu_message = e.clone(),
+            Some(g) => (self.snap.gpu_name, self.snap.gpu_message) = (g.name.clone(), g.message.clone()),
+            None => self.snap.gpu_name = "Simulated GPU".into(),
         }
+        self.snap.settings = Some(self.settings.clone());
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = self.snap.clone();
         (self.wake_ui)();
     }

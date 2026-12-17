@@ -1,14 +1,15 @@
 [package]
 name = "omen-control"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
-description = "Fan control for HP OMEN and Victus laptops on Windows"
+description = "Fan control for HP OMEN and Victus laptops"
 license = "MIT"
 repository = "https://github.com/iskrmv/omen-control"
 
 [features]
-# Lets the updater talk to a local test server. Never used for releases.
-update-test = []
+# Lets tests use a local update server and a pretend /sys. Never used for
+# releases: the root helper would trust the environment.
+test-hooks = []
 
 [lib]
 name = "omen_core"
@@ -18,14 +19,25 @@ path = "src/lib.rs"
 name = "omen-control"
 path = "src/main.rs"
 
+[[bin]]
+name = "omen-control-helper"
+path = "src/bin/omen-control-helper.rs"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts", "accesskit", "wayland", "x11"] }
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+libc = "0.2"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(windows)'.dependencies]
 eframe = { version = "0.33", default-features = false, features = ["glow", "default_fonts", "accesskit"] }
 raw-window-handle = "0.6"
-sha2 = "0.10"
 tray-icon = { version = "0.21", default-features = false }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
