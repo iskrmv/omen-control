@@ -12,7 +12,7 @@ use std::f32::consts::PI;
 fn focus_ring(ui: &Ui, r: &Response, rect: Rect, radius: f32, p: Palette) {
     if r.has_focus() {
         let rect = rect.expand(3.0);
-        ui.painter().rect_stroke(rect, radius + 3.0, Stroke::new(2.0_f32, p.ink), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(rect, (radius + 3.0) * p.round, Stroke::new(2.0_f32, p.ink), egui::StrokeKind::Inside);
     }
 }
 
@@ -57,7 +57,7 @@ pub fn segments(ui: &mut Ui, id: Id, size: egui::Vec2, labels: &[&str], selected
     let a = spring(&ctx, id.with("l"), goal, lf).max(-0.04);
     let b = spring(&ctx, id.with("r"), goal + 1.0, rf).min(labels.len() as f32 + 0.04);
     let swell = spring(&ctx, id.with("held"), held as u8 as f32, TOUCH) * 2.5;
-    let blob = stretched(row.left() + a * w, row.left() + b * w, row, w).expand(swell);
+    let blob = stretched(row.left() + a * w, row.left() + b * w, row, w, p.round).expand(swell * p.round);
     glass::slab(ui.painter(), blob, blob.height() / 2.0, p.drop());
 
     for (i, (label, r)) in labels.iter().zip(&responses).enumerate() {
@@ -96,7 +96,7 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str, p: Palette) -> bool {
     let grow = spring(ctx, r.id.with("held"), r.is_pointer_button_down_on() as u8 as f32, TOUCH) * 5.0;
     let left = spring(ctx, r.id.with("l"), goal, lf) - if *on { grow } else { 0.0 };
     let right = spring(ctx, r.id.with("r"), goal + KNOB, rf) + if *on { 0.0 } else { grow };
-    let knob = stretched(track.left() + left, track.left() + right, track.shrink(3.0), KNOB + grow);
+    let knob = stretched(track.left() + left, track.left() + right, track.shrink(3.0), KNOB + grow, p.round);
     glass::slab(ui.painter(), knob, knob.height() / 2.0, p.pearl());
 
     let at = pos2(track.right() + 12.0, rect.center().y - text.size().y / 2.0);
@@ -160,7 +160,7 @@ pub fn swatch(ui: &mut Ui, size: egui::Vec2, name: &str, t: Palette, selected: b
     if on > 0.01 {
         // A ring of the theme's own liquid closes around the chosen sample.
         let ring = body.expand(5.0 * on);
-        paint.rect_filled(ring, 25.0, t.cpu.gamma_multiply(on.clamp(0.0, 1.0)));
+        paint.rect_filled(ring, 25.0 * t.round, t.cpu.gamma_multiply(on.clamp(0.0, 1.0)));
     }
     glass::slab(paint, body, 20.0, t.panel_glass());
     let level = 0.62 + 0.26 * on + 0.06 * touch;
@@ -200,17 +200,18 @@ fn raised(ui: &mut Ui, label: &str, min: egui::Vec2, lit: f32, p: Palette) -> Re
     let down = r.is_pointer_button_down_on();
     let touch = spring(ctx, r.id.with("touch"), if down { -1.0 } else { r.hovered() as u8 as f32 * 0.5 }, TOUCH);
     let body = rect.expand2(vec2(2.4, 1.6) * touch);
-    let g = p.drop();
+    let (g, on_key) = p.key();
     let t = p.liquid(p.cpu);
     let off = if min.y > 40.0 { p.groove() } else { g };
     let g = glass::Glass {
         top: mix(off.top, t.top, lit),
         bottom: mix(off.bottom, t.bottom, lit),
         shadow: if min.y > 40.0 { g.shadow * lit } else { g.shadow },
+        outline: g.outline.map(|o| mix(o, t.top, lit)),
         ..g
     };
     glass::slab(ui.painter(), body, body.height() / 2.0, g);
-    let idle = if min.y > 40.0 { p.muted } else { p.on_drop };
+    let idle = if min.y > 40.0 { p.muted } else { on_key };
     let color = mix(idle, p.on_liquid, lit);
     ui.painter().galley(body.center() - text.size() / 2.0, text, color);
     focus_ring(ui, &r, body, body.height() / 2.0, p);

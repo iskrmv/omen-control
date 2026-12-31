@@ -3,7 +3,7 @@
 //! is see-through, so text keeps its contrast whatever lies behind.
 //!
 //! Without a usable OpenGL version the same calls draw flat shapes.
-use eframe::egui::epaint::PaintCallback;
+use eframe::egui::epaint::{PaintCallback, RectShape, StrokeKind};
 use eframe::egui::{pos2, vec2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use eframe::egui_glow::{CallbackFn, ShaderVersion};
 use eframe::glow::{self, HasContext};
@@ -209,6 +209,10 @@ pub struct Glass {
     pub gloss: f32,
     /// A groove pressed into the surface instead of a slab lying on it.
     pub sunken: bool,
+    /// Scales every corner radius: 1 as designed, 0 square.
+    pub round: f32,
+    /// A plain surface with a thin outline in this colour, without any glass.
+    pub outline: Option<Color32>,
 }
 
 fn rgb(c: Color32, a: f32) -> [f32; 4] {
@@ -252,7 +256,11 @@ fn available() -> bool {
 
 /// The shape for a slab, for callers that learn the size after the content.
 pub fn slab_shape(rect: Rect, radius: f32, g: Glass, opacity: f32) -> Shape {
-    let radius = radius.min(rect.width().min(rect.height()) / 2.0).max(0.0);
+    let radius = radius.min(rect.width().min(rect.height()) / 2.0).max(0.0) * g.round;
+    if let Some(line) = g.outline {
+        let (fill, stroke) = (g.top.gamma_multiply(opacity), Stroke::new(1.0_f32, line.gamma_multiply(opacity)));
+        return Shape::Rect(RectShape::new(rect, radius, fill, stroke, StrokeKind::Inside));
+    }
     if !available() {
         return Shape::rect_filled(rect, radius, g.top.gamma_multiply(opacity));
     }
@@ -346,9 +354,10 @@ pub fn backdrop(paint: &Painter, rect: Rect, colors: (Color32, Color32), warm: (
 
 /// Rectangle between two x positions that keeps its volume: the further it is
 /// stretched beyond `rest`, the flatter it gets.
-pub fn stretched(left: f32, right: f32, row: Rect, rest: f32) -> Rect {
+/// Square blobs (`round` 0) only slide.
+pub fn stretched(left: f32, right: f32, row: Rect, rest: f32, round: f32) -> Rect {
     let width = (right - left).max(4.0);
-    let squash = (rest / width).clamp(0.5, 1.12).powf(0.55);
+    let squash = (rest / width).clamp(0.5, 1.12).powf(0.55 * round);
     let h = row.height() * squash;
     Rect::from_min_max(pos2(left, row.center().y - h / 2.0), pos2(left + width, row.center().y + h / 2.0))
 }

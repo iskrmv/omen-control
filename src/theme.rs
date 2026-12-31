@@ -2,6 +2,7 @@
 //! graphite housing, copper heat pipe for the CPU side, cool aluminium for the GPU side.
 use crate::glass::Glass;
 use crate::motion;
+use crate::platform;
 use crate::settings::{Colors, Theme};
 use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle};
 use std::sync::Arc;
@@ -30,6 +31,10 @@ pub struct Palette {
     pub glow: f32,
     shadow: f32,
     gloss: f32,
+    /// Corner radii: 1 as designed, 0 square.
+    pub round: f32,
+    /// 1 replaces the glass with plain surfaces and thin outlines.
+    flat: f32,
 }
 
 const fn c(hex: u32) -> Color32 {
@@ -58,6 +63,8 @@ const DARK: Palette = Palette {
     glow: 0.20,
     shadow: 0.42,
     gloss: 0.62,
+    round: 1.0,
+    flat: 0.0,
 };
 const LIGHT: Palette = Palette {
     base: c(0xD3DBE3),
@@ -81,6 +88,55 @@ const LIGHT: Palette = Palette {
     glow: 0.26,
     shadow: 0.20,
     gloss: 0.80,
+    round: 1.0,
+    flat: 0.0,
+};
+/// Tokyo Night, drawn flat and square like the desktops that use it.
+const TOKYO_NIGHT: Palette = Palette {
+    base: c(0x1A1B26),
+    base_low: c(0x1A1B26),
+    panel: c(0x20212E),
+    panel_low: c(0x20212E),
+    well: c(0x14151E),
+    raised: c(0x0DB9D7),
+    raised_low: c(0x0DB9D7),
+    pearl: c(0xC0CAF5),
+    pearl_low: c(0xC0CAF5),
+    on_pearl: c(0x1A1B26),
+    line: c(0x333750),
+    ink: c(0xC0CAF5),
+    muted: c(0x8B90B4),
+    on_drop: c(0x1A1B26),
+    on_liquid: c(0x1A1B26),
+    cpu: c(0x0DB9D7),
+    gpu: c(0xAD8EE6),
+    warn: c(0xE0AF68),
+    glow: 0.0,
+    shadow: 0.0,
+    gloss: 0.0,
+    round: 0.0,
+    flat: 1.0,
+};
+const TOKYO_DAY: Palette = Palette {
+    base: c(0xD5D6DB),
+    base_low: c(0xD5D6DB),
+    panel: c(0xE6E7ED),
+    panel_low: c(0xE6E7ED),
+    well: c(0xC4C6D0),
+    raised: c(0x006C86),
+    raised_low: c(0x006C86),
+    pearl: c(0xFFFFFF),
+    pearl_low: c(0xFFFFFF),
+    on_pearl: c(0x343B58),
+    line: c(0xB4B7C6),
+    ink: c(0x343B58),
+    muted: c(0x4C505E),
+    on_drop: c(0xFFFFFF),
+    on_liquid: c(0xFFFFFF),
+    cpu: c(0x006C86),
+    gpu: c(0x65359D),
+    warn: c(0x7A4E00),
+    ..TOKYO_NIGHT
 };
 
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -99,15 +155,38 @@ impl Palette {
             shadow: self.shadow,
             gloss: self.gloss,
             sunken: false,
+            round: self.round,
+            outline: (self.flat > 0.98).then_some(self.line),
         }
     }
     /// Things that move or can be pressed.
     pub fn drop(&self) -> Glass {
-        Glass { top: self.raised, bottom: self.raised_low, bevel: 9.0, shadow: self.shadow * 0.8, ..self.panel_glass() }
+        let g = self.panel_glass();
+        Glass {
+            top: self.raised,
+            bottom: self.raised_low,
+            bevel: 9.0,
+            shadow: self.shadow * 0.8,
+            outline: g.outline.map(|_| self.raised),
+            ..g
+        }
+    }
+    /// Ordinary buttons and the colour of their text. In a flat theme they stay
+    /// in the background, so that the accent colour marks what is selected.
+    pub fn key(&self) -> (Glass, Color32) {
+        let quiet = mix(self.panel, self.ink, 0.08);
+        let g = Glass {
+            top: mix(self.raised, quiet, self.flat),
+            bottom: mix(self.raised_low, quiet, self.flat),
+            outline: self.panel_glass().outline,
+            ..self.drop()
+        };
+        (g, mix(self.on_drop, self.ink, self.flat))
     }
     /// Small handles, bright enough to stand out on coloured liquid.
     pub fn pearl(&self) -> Glass {
-        Glass { top: self.pearl, bottom: self.pearl_low, ..self.drop() }
+        let g = self.drop();
+        Glass { top: self.pearl, bottom: self.pearl_low, outline: g.outline.map(|_| self.pearl), ..g }
     }
     /// Tracks that a drop runs in.
     pub fn groove(&self) -> Glass {
@@ -122,12 +201,15 @@ impl Palette {
         }
     }
     pub fn liquid(&self, color: Color32) -> Glass {
+        let shade = 0.10 * (1.0 - self.flat);
+        let g = self.drop();
         Glass {
-            top: mix(color, Color32::WHITE, 0.10),
-            bottom: mix(color, Color32::BLACK, 0.10),
+            top: mix(color, Color32::WHITE, shade),
+            bottom: mix(color, Color32::BLACK, shade),
             bevel: 8.0,
             shadow: 0.0,
-            ..self.drop()
+            outline: g.outline.map(|_| color),
+            ..g
         }
     }
 }
@@ -145,7 +227,7 @@ fn tone(colors: Colors, dark: bool) -> Option<Tone> {
         Some(Tone { cast, cpu: c(cpu), gpu: c(gpu) })
     };
     match colors {
-        Colors::Copper => None,
+        Colors::Copper | Colors::TokyoNight => None,
         Colors::Ember => t([1.13, 0.96, 0.90], (0xF26B5E, 0xF3B562), (0xB8322B, 0x8F5A0C)),
         Colors::Glacier => t([0.90, 1.03, 1.07], (0x63D6CB, 0x9DB8FF), (0x0C746D, 0x3F58B8)),
         Colors::Orchid => t([1.08, 0.94, 1.10], (0xF28CC2, 0xB0A2FF), (0xA83378, 0x6247C2)),
@@ -155,6 +237,9 @@ fn tone(colors: Colors, dark: bool) -> Option<Tone> {
 }
 
 pub fn colors(colors: Colors, dark: bool) -> Palette {
+    if colors == Colors::TokyoNight {
+        return if dark { TOKYO_NIGHT } else { TOKYO_DAY };
+    }
     let mut p = if dark { DARK } else { LIGHT };
     let Some(t) = tone(colors, dark) else { return p };
     // Light surfaces are close to white, where a full cast looks dirty.
@@ -206,6 +291,8 @@ impl Palette {
             glow: f(a.glow, b.glow),
             shadow: f(a.shadow, b.shadow),
             gloss: f(a.gloss, b.gloss),
+            round: f(a.round, b.round),
+            flat: f(a.flat, b.flat),
         }
     }
 }
@@ -263,21 +350,17 @@ pub fn set(ctx: &egui::Context, theme: Theme) {
 }
 
 pub fn install(ctx: &egui::Context) {
-    // Fonts that ship with Windows; egui's own fonts remain as fallback.
+    // The fonts of the system; egui's own fonts remain as fallback.
     let mut fonts = FontDefinitions::default();
-    let dir =
-        std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("Fonts");
     let base = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.insert(FontFamily::Name("number".into()), base.clone());
     fonts.families.insert(FontFamily::Name("title".into()), base);
-    for (file, family) in [
-        ("segoeui.ttf", FontFamily::Proportional),
-        ("seguisb.ttf", FontFamily::Name("title".into())),
-        ("bahnschrift.ttf", FontFamily::Name("number".into())),
-    ] {
-        if let Ok(data) = std::fs::read(dir.join(file)) {
-            fonts.font_data.insert(file.into(), Arc::new(FontData::from_owned(data)));
-            fonts.families.get_mut(&family).unwrap().insert(0, file.into());
+    let families = [FontFamily::Proportional, FontFamily::Name("title".into()), FontFamily::Name("number".into())];
+    for (family, (file, index)) in families.into_iter().zip(platform::fonts()) {
+        if let Ok(data) = std::fs::read(&file) {
+            let name = format!("{}#{index}", file.display());
+            fonts.font_data.insert(name.clone(), Arc::new(FontData { index, ..FontData::from_owned(data) }));
+            fonts.families.get_mut(&family).unwrap().insert(0, name);
         }
     }
     ctx.set_fonts(fonts);
@@ -285,6 +368,7 @@ pub fn install(ctx: &egui::Context) {
 
 /// Pass the colours on to the parts that egui draws itself.
 fn apply_style(ctx: &egui::Context, p: &Palette) {
+    let corner = |r: f32| CornerRadius::same((r * p.round) as u8);
     {
         ctx.style_mut_of(ctx.theme(), |s| {
             s.text_styles = [
@@ -299,8 +383,8 @@ fn apply_style(ctx: &egui::Context, p: &Palette) {
             s.spacing.button_padding = egui::vec2(14.0, 7.0);
             s.spacing.interact_size.y = 30.0;
             let v = &mut s.visuals;
-            v.window_corner_radius = CornerRadius::same(22);
-            v.menu_corner_radius = CornerRadius::same(14);
+            v.window_corner_radius = corner(22.0);
+            v.menu_corner_radius = corner(14.0);
             v.panel_fill = p.base;
             v.window_fill = p.panel;
             v.window_stroke = Stroke::new(1.0_f32, p.line);
@@ -322,7 +406,7 @@ fn apply_style(ctx: &egui::Context, p: &Palette) {
                 state.weak_bg_fill = fill;
                 state.bg_stroke = Stroke::new(1.0_f32, stroke);
                 state.fg_stroke = Stroke::new(1.5_f32, p.ink);
-                state.corner_radius = CornerRadius::same(10);
+                state.corner_radius = corner(10.0);
                 state.expansion = 0.0;
             }
         });
@@ -353,6 +437,7 @@ mod tests {
                     ("muted on background", p.muted, p.base),
                     ("tabs", p.muted, p.well),
                     ("selected", p.on_drop, p.raised),
+                    ("button", p.key().1, p.key().0.top),
                     ("apply", p.on_liquid, p.cpu),
                 ] {
                     let c = contrast(text, under);

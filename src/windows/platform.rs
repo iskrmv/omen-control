@@ -510,3 +510,10 @@ mod tests {
         on_suspend(|_| {});
     }
 }
+
+/// Text, title and number font: file and position in it.
+pub fn fonts() -> Vec<(std::path::PathBuf, u32)> {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let dir = std::path::PathBuf::from(root).join("Fonts");
+    ["segoeui.ttf", "seguisb.ttf", "bahnschrift.ttf"].map(|f| (dir.join(f), 0)).to_vec()
+}

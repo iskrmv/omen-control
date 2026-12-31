@@ -11,10 +11,13 @@ See and control the fans of your HP OMEN or Victus laptop on Windows and Linux. 
 - See the speed of both fans, the CPU and GPU temperature, and the last minute as a chart
 - Pick a fan profile, set each fan by hand, or draw your own fan curve
 - Switch profiles from the icon next to the clock, or automatically when you plug in or unplug
-- Choose from six colour themes, each in dark and light
+- Choose from seven colour themes, each in dark and light. **Tokyo Night** is flat and square, and the default on Linux
+- Read the fans and switch profiles from a status bar or a script (Linux)
 - Update the app with one click
 
 ![Four of the themes: Ember, Glacier, Orchid and Moss](docs/themes.png)
+
+![The Tokyo Night theme](docs/tokyo-night.png)
 
 ## Will it work on my laptop?
 
@@ -96,6 +99,17 @@ Yes, so your profile stays active. Open it again from its icon next to the clock
 
 **How do I start it with Hyprland, Sway or i3?**
 These do not read the usual autostart entries. Add `omen-control --background` to the startup commands in their configuration.
+
+**Can my status bar show the fans?**
+On Linux, yes. These commands talk to the running app:
+
+| Command | What it does |
+| --- | --- |
+| `omen-control --status` | Prints fan speeds, temperatures and the profile as one line of JSON |
+| `omen-control --profile eco` | Switches the profile: `auto`, `eco`, `manual`, `performance` or `curve` |
+
+**What about the OMEN key?**
+On Windows it can open the app. On Linux the app leaves it alone, so you can use it for a shortcut of your own.
 
 **Does it go online?**
 Only to GitHub, once a day, to see if there is a new version. Nothing is installed until you press **Update now**. The Windows version and the AppImage update themselves. For the other Linux packages, the button opens the download page. You can turn the check off in Settings.

@@ -11,7 +11,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 use zbus::blocking::{Connection, Proxy};
 
@@ -416,6 +416,26 @@ fn tell(word: &str) -> bool {
     UnixStream::connect(socket_path()).and_then(|mut s| s.write_all(word.as_bytes())).is_ok()
 }
 
+/// Send a request to the running copy and wait for its answer. `None` when no
+/// copy runs.
+pub fn ask(request: &str) -> Option<String> {
+    let mut s = UnixStream::connect(socket_path()).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(3))).ok()?;
+    s.write_all(request.as_bytes()).ok()?;
+    s.shutdown(std::net::Shutdown::Write).ok()?;
+    let mut answer = String::new();
+    s.read_to_string(&mut answer).ok()?;
+    Some(answer)
+}
+
+type Answer = Box<dyn Fn(&str) -> String + Send + Sync>;
+static ANSWER: OnceLock<Answer> = OnceLock::new();
+
+/// Who answers the requests of `ask`.
+pub fn answer_with(f: impl Fn(&str) -> String + Send + Sync + 'static) {
+    let _ = ANSWER.set(Box::new(f));
+}
+
 /// Returns false when another copy already runs; that copy is asked to show
 /// its window unless `quiet`.
 pub fn claim_single_instance(quiet: bool) -> bool {
@@ -426,16 +446,21 @@ pub fn claim_single_instance(quiet: bool) -> bool {
     let _ = fs::remove_file(&path);
     let Ok(listener) = UnixListener::bind(&path) else { return true };
     std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
+        for mut stream in listener.incoming().flatten() {
             let mut word = String::new();
             let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
-            let _ = stream.take(16).read_to_string(&mut word);
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+            let _ = (&stream).take(64).read_to_string(&mut word);
             match word.as_str() {
                 "show" => show_window(),
                 "quit" if !QUIT.swap(true, Ordering::AcqRel) => {
                     std::thread::spawn(crate::tray::quit);
                 }
-                _ => {}
+                "ping" | "" => {}
+                request => {
+                    let answer = ANSWER.get().map_or_else(|| "error starting".into(), |f| f(request));
+                    let _ = stream.write_all(answer.as_bytes());
+                }
             }
         }
     });
@@ -517,6 +542,28 @@ pub fn prefers_dark() -> Option<bool> {
         2 => Some(false),
         _ => None,
     }
+}
+
+/// Text, title and number font: file and position in it. Follows the interface
+/// font of the desktop, like GTK apps do.
+pub fn fonts() -> Vec<(PathBuf, u32)> {
+    let output = |program: &str, args: &[&str]| {
+        let out = Command::new(program).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    // Looks like 'Noto Sans 11'
+    let chosen = output("gsettings", &["get", "org.gnome.desktop.interface", "font-name"]).unwrap_or_default();
+    let chosen = chosen.trim_matches('\'').trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').trim();
+    let family = if chosen.is_empty() { "sans-serif".to_string() } else { chosen.replace([':', '-', ','], " ") };
+    let find = |style: &str| {
+        let found = output("fc-match", &["-f", "%{file}\t%{index}", &format!("{family}{style}")])?;
+        let (file, index) = found.split_once('\t')?;
+        // The upper half names an instance of a variable font.
+        Some((PathBuf::from(file), index.parse::<u32>().ok()? & 0xFFFF))
+    };
+    let Some(text) = find("") else { return vec![] };
+    let title = find(":bold").unwrap_or_else(|| text.clone());
+    vec![text.clone(), title, text]
 }
 
 pub fn open_link(url: &str) {

@@ -76,6 +76,7 @@ The list is in `src/board.rs`.
 | `src/windows/`, `src/linux/` | System calls, tray icon and updates. Both folders offer the same functions |
 | `src/worker.rs` | Background thread that polls every 3 seconds |
 | `src/updater.rs`, `release.rs` | Updates from GitHub Releases |
+| `src/linux/remote.rs` | `--status` and `--profile`, answered by the running copy over its socket |
 | `src/ui.rs`, `controls.rs`, `theme.rs` | Window, controls and themes |
 | `src/glass.rs`, `motion.rs` | Glass shader (OpenGL 3.3, flat shapes without it) and spring animation |
 | `installer/` | Windows installer (NSIS) |

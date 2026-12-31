@@ -442,7 +442,7 @@ impl App {
         let mark = spring(&ctx, id.with("at"), goal, motion::Feel(9.0, 0.85));
         if seen > 0.01 {
             let d = center + direction(at(mark)) * ring;
-            glass::slab(paint, Rect::from_center_size(d, vec2(21.0, 21.0) * seen), 11.0, p.pearl());
+            glass::slab(paint, Rect::from_center_size(d, vec2(21.0, 21.0) * seen), 11.0, round(p.pearl()));
             paint.circle_filled(d, 3.5 * seen, p.on_pearl);
         }
         rotor(paint, center, radius - WIDTH - 9.0, self.angle[fan], p, color);
@@ -716,11 +716,16 @@ fn fill_under(paint: &egui::Painter, line: &[Pos2], floor: f32, color: Color32, 
     paint.add(m);
 }
 
+/// Things that turn or run along a gauge stay round in every theme.
+fn round(g: glass::Glass) -> glass::Glass {
+    glass::Glass { round: 1.0, ..g }
+}
+
 /// A blower wheel: many thin swept blades around a wide hub, like the radial
 /// fans in a laptop rather than a desktop case fan.
 fn rotor(paint: &egui::Painter, c: Pos2, r: f32, angle: f32, p: Palette, color: Color32) {
     const BLADES: usize = 23;
-    glass::slab(paint, Rect::from_center_size(c, vec2(r, r) * 2.0), r, p.groove());
+    glass::slab(paint, Rect::from_center_size(c, vec2(r, r) * 2.0), r, round(p.groove()));
     // Blades catch the light from above as they pass under it.
     let tone = |a: f32, part: f32| mix(p.line, p.muted, part * (0.62 - 0.38 * (a + 0.4).sin()));
     for b in 0..BLADES {
@@ -746,7 +751,7 @@ fn rotor(paint: &egui::Painter, c: Pos2, r: f32, angle: f32, p: Palette, color: 
         paint.add(m);
         paint.add(Shape::line(front, Stroke::new(1.2_f32, tone(start, 1.0)))); // smooth edge
     }
-    glass::slab(paint, Rect::from_center_size(c, vec2(r, r) * 0.80), r, p.drop());
+    glass::slab(paint, Rect::from_center_size(c, vec2(r, r) * 0.80), r, round(p.key().0));
     // One marked spot makes slow rotation readable.
     paint.circle_filled(c + direction(angle) * r * 0.24, r * 0.045, color);
 }

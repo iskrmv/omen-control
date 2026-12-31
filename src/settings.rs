@@ -40,11 +40,21 @@ pub enum Colors {
     Orchid,
     Moss,
     Graphite,
+    TokyoNight,
 }
 
 impl Colors {
-    pub const ALL: [Colors; 6] =
-        [Colors::Copper, Colors::Ember, Colors::Glacier, Colors::Orchid, Colors::Moss, Colors::Graphite];
+    pub const ALL: [Colors; 7] = [
+        Colors::Copper,
+        Colors::Ember,
+        Colors::Glacier,
+        Colors::Orchid,
+        Colors::Moss,
+        Colors::Graphite,
+        Colors::TokyoNight,
+    ];
+    /// What a new installation starts with.
+    pub const FIRST: Colors = if cfg!(target_os = "linux") { Colors::TokyoNight } else { Colors::Copper };
     pub fn label(self) -> &'static str {
         match self {
             Colors::Copper => "Copper",
@@ -53,6 +63,7 @@ impl Colors {
             Colors::Orchid => "Orchid",
             Colors::Moss => "Moss",
             Colors::Graphite => "Graphite",
+            Colors::TokyoNight => "Tokyo Night",
         }
     }
 }
@@ -61,7 +72,7 @@ impl Colors {
 /// away the rest of the settings.
 fn known_colors<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Colors, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
-    Ok(serde_json::from_value(v).unwrap_or(Colors::Copper))
+    Ok(serde_json::from_value(v).unwrap_or(Colors::FIRST))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -98,6 +109,7 @@ pub struct Settings {
     #[serde(deserialize_with = "known_colors")]
     pub colors: Colors,
     pub animate: bool,
+    /// Windows only. On Linux the key belongs to the desktop's own shortcuts.
     pub omen_key: bool,
     pub check_updates: bool,
     /// Board ID the user unlocked by hand. Tied to the board on purpose.
@@ -112,7 +124,7 @@ impl Default for Settings {
             service: true,
             fahrenheit: false,
             theme: Theme::System,
-            colors: Colors::Copper,
+            colors: Colors::FIRST,
             animate: true,
             omen_key: true,
             check_updates: true,
@@ -159,9 +171,9 @@ mod tests {
     #[test]
     fn older_and_newer_files_load() {
         let old: Settings = serde_json::from_str(r#"{"theme":"Dark","fahrenheit":true}"#).unwrap();
-        assert_eq!((old.theme, old.colors, old.fahrenheit), (Theme::Dark, Colors::Copper, true));
+        assert_eq!((old.theme, old.colors, old.fahrenheit), (Theme::Dark, Colors::FIRST, true));
         let new: Settings = serde_json::from_str(r#"{"colors":"Plasma","fahrenheit":true}"#).unwrap();
-        assert_eq!((new.colors, new.fahrenheit), (Colors::Copper, true));
+        assert_eq!((new.colors, new.fahrenheit), (Colors::FIRST, true));
         for c in Colors::ALL {
             let s = Settings { colors: c, ..Default::default() };
             let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();

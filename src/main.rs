@@ -6,6 +6,9 @@ mod motion;
 #[cfg_attr(windows, path = "windows/platform.rs")]
 #[cfg_attr(not(windows), path = "linux/platform.rs")]
 mod platform;
+#[cfg(not(windows))]
+#[path = "linux/remote.rs"]
+mod remote;
 mod settings;
 mod theme;
 #[cfg_attr(windows, path = "windows/tray.rs")]
@@ -36,6 +39,10 @@ fn main() {
             std::process::exit(if platform::set_autostart(on).is_ok() { 0 } else { 1 });
         }
     }
+    #[cfg(not(windows))]
+    if let Some(code) = remote::from_command_line() {
+        std::process::exit(code);
+    }
     let demo = has("--demo");
     let background = has("--background");
     if !platform::claim_single_instance(background) {
@@ -55,6 +62,8 @@ fn main() {
     };
 
     let (handle, thread) = worker::spawn(demo, board.clone(), settings.clone(), platform::repaint);
+    #[cfg(not(windows))]
+    remote::serve(handle.clone());
     let updater = updater::Updater::new(platform::repaint);
     if !demo {
         let h = handle.clone();

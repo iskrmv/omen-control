@@ -1,6 +1,6 @@
 [package]
 name = "omen-control"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Fan control for HP OMEN and Victus laptops"
 license = "MIT"
